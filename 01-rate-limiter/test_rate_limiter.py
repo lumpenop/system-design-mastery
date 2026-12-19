@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import random
 import unittest
 
 from rate_limiter import SlidingWindowCounter, TokenBucket
@@ -53,6 +54,32 @@ class TokenBucketTest(unittest.TestCase):
         self.assertEqual(bucket.retry_after(), 0.0)
         bucket.allow()
         self.assertAlmostEqual(bucket.retry_after(), 0.25)  # 1 token / 4 per second
+
+    def test_waiting_exactly_retry_after_is_always_enough(self) -> None:
+        # Float rounding used to leave the bucket a hair under one token after this wait.
+        rng = random.Random(42)
+        rejected = 0
+        for _ in range(20_000):
+            clock = FakeClock(rng.uniform(0, 1000))
+            bucket = TokenBucket(capacity=1, refill_rate=rng.uniform(0.1, 50), clock=clock)
+            bucket.allow()  # spend the only token
+            clock.advance(bucket.retry_after())
+            rejected += not bucket.allow()
+        self.assertEqual(rejected, 0)
+
+    def test_the_rounding_tolerance_never_adds_up_to_extra_requests(self) -> None:
+        # Retry exactly when told, many times: allowed stays within capacity + rate x time + 1.
+        rng = random.Random(7)
+        for _ in range(50):
+            capacity, rate = rng.randint(1, 5), rng.uniform(0.1, 50)
+            clock = FakeClock(rng.uniform(0, 1000))
+            start = clock.now
+            bucket = TokenBucket(capacity=capacity, refill_rate=rate, clock=clock)
+            allowed = 0
+            for _ in range(2000):
+                allowed += bucket.allow()
+                clock.advance(bucket.retry_after())
+            self.assertLessEqual(allowed, capacity + rate * (clock.now - start) + 1)
 
     def test_long_run_allowed_count_is_capacity_plus_rate_times_time(self) -> None:
         # The property this algorithm guarantees: allowed <= capacity + rate x elapsed.

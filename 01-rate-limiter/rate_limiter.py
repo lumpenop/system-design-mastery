@@ -21,6 +21,9 @@ from typing import Callable
 
 Clock = Callable[[], float]
 
+# How far under one token still counts as one token. See TokenBucket.allow for why.
+_TOKEN_TOLERANCE = 1e-9
+
 
 class TokenBucket:
     """A bucket holds up to `capacity` tokens. Each request spends one token.
@@ -55,8 +58,11 @@ class TokenBucket:
     def allow(self) -> bool:
         """Spend one token if one is available. Returns True if the request is allowed."""
         self._refill()
-        if self._tokens >= 1:
-            self._tokens -= 1
+        # Float rounding can leave a client that waited exactly `retry_after()` a hair under one
+        # token (e.g. 0.999999999999996), so accept that as a whole token. max(0, ...) keeps the
+        # balance from going negative; each accepted request forgives at most 1e-9 of a token.
+        if self._tokens >= 1 - _TOKEN_TOLERANCE:
+            self._tokens = max(0.0, self._tokens - 1)
             return True
         return False
 
@@ -67,8 +73,10 @@ class TokenBucket:
         waits the right amount instead of retrying in a tight loop.
         """
         self._refill()
-        missing = 1 - self._tokens
-        return max(0.0, missing / self.refill_rate)
+        # Same threshold as allow(): if allow() would accept now, the wait is 0.
+        if self._tokens >= 1 - _TOKEN_TOLERANCE:
+            return 0.0
+        return (1 - self._tokens) / self.refill_rate
 
 
 class SlidingWindowCounter:
